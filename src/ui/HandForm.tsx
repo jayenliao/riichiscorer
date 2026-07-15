@@ -1,41 +1,10 @@
 import { useState } from 'react';
-import type { Meld, MeldType, PlayerId, RuleConfig, TableState, Tile } from '../core/types';
+import type { MeldType, PlayerId, RuleConfig, TableState, Tile } from '../core/types';
 import { PLAYER_IDS, dealerOf, seatWindOf } from '../core/types';
 import { isAka, rankOf, sortTiles, suitOf } from '../core/tiles';
 import { TileChip, TilePicker } from './TilePicker';
 import { seatLabel } from '../table/table';
-
-export interface WinForm {
-  player: PlayerId;
-  closedTiles: Tile[];
-  melds: Meld[];
-  winningTile: Tile | null;
-  riichi: boolean;
-  doubleRiichi: boolean;
-  ippatsu: boolean;
-  isHaitei: boolean;
-  isRinshan: boolean;
-  isChankan: boolean;
-  isFirstTurn: boolean;
-  paoTarget: PlayerId | null;
-}
-
-export function emptyWinForm(player: PlayerId): WinForm {
-  return {
-    player,
-    closedTiles: [],
-    melds: [],
-    winningTile: null,
-    riichi: false,
-    doubleRiichi: false,
-    ippatsu: false,
-    isHaitei: false,
-    isRinshan: false,
-    isChankan: false,
-    isFirstTurn: false,
-    paoTarget: null,
-  };
-}
+import { flagDisabled, normalizeWinForm, type WinForm } from './winForm';
 
 const MELD_LABELS: Record<MeldType, string> = {
   chi: '吃',
@@ -50,10 +19,6 @@ function usedCount(form: WinForm, tile: Tile): number {
   const all = [...form.closedTiles, ...form.melds.flatMap((m) => m.tiles)];
   if (isAka(tile)) return all.filter((t) => t === tile).length; // 赤牌每花色僅 1 張
   return all.filter((t) => suitOf(t) === suitOf(tile) && rankOf(t) === rankOf(tile)).length;
-}
-
-function isMenzen(form: WinForm): boolean {
-  return form.melds.every((m) => m.type === 'kan_closed');
 }
 
 export function HandForm(props: {
@@ -74,8 +39,10 @@ export function HandForm(props: {
   const closedCapacity = 14 - form.melds.length * 3;
   const handFull = form.closedTiles.length >= closedCapacity;
   const withAka = rules.scoring.akaDora;
+  const env = { isTsumo: props.isTsumo, ippatsuAllowed: rules.scoring.ippatsu };
 
-  const set = (patch: Partial<WinForm>) => onChange({ ...form, ...patch });
+  // 任何變更後做互斥正規化，避免殘留不合法旗標（例如副露後仍掛著立直）
+  const set = (patch: Partial<WinForm>) => onChange(normalizeWinForm({ ...form, ...patch }, env));
 
   // ---- picker 點牌 ----
   const pickTile = (t: Tile) => {
@@ -134,7 +101,7 @@ export function HandForm(props: {
     });
   };
 
-  const menzen = isMenzen(form);
+  const disabled = flagDisabled(form, env);
   const winIdx = form.winningTile ? form.closedTiles.indexOf(form.winningTile) : -1;
 
   const Flag = (p: { label: string; k: keyof WinForm; disabled?: boolean }) => (
@@ -231,13 +198,13 @@ export function HandForm(props: {
 
       <h3>情境</h3>
       <div className="row">
-        <Flag label="立直" k="riichi" disabled={!menzen} />
-        <Flag label="雙立直" k="doubleRiichi" disabled={!menzen || !form.riichi} />
-        <Flag label="一發" k="ippatsu" disabled={!form.riichi || !rules.scoring.ippatsu} />
+        <Flag label="立直" k="riichi" disabled={disabled.riichi} />
+        <Flag label="雙立直" k="doubleRiichi" disabled={disabled.doubleRiichi} />
+        <Flag label="一發" k="ippatsu" disabled={disabled.ippatsu} />
         <Flag label={props.isTsumo ? '海底' : '河底'} k="isHaitei" />
-        <Flag label="嶺上開花" k="isRinshan" disabled={!props.isTsumo} />
-        <Flag label="搶槓" k="isChankan" disabled={props.isTsumo} />
-        <Flag label="第一巡（天和/地和）" k="isFirstTurn" />
+        <Flag label="嶺上開花" k="isRinshan" disabled={disabled.isRinshan} />
+        <Flag label="搶槓" k="isChankan" disabled={disabled.isChankan} />
+        <Flag label="第一巡（天和/地和）" k="isFirstTurn" disabled={disabled.isFirstTurn} />
       </div>
 
       <div className="row" style={{ marginTop: 8 }}>
@@ -256,9 +223,6 @@ export function HandForm(props: {
           </select>
         </label>
       </div>
-      {!menzen && form.riichi && (
-        <div className="error-box">有副露（暗槓除外）不能立直</div>
-      )}
       <span className="muted small">自風：{seatWindOf(form.player, dealer) === 'E' ? '東（莊家）' : seatLabel(form.player, table)}</span>
     </div>
   );

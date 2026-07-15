@@ -25,7 +25,7 @@ export function App() {
     <>
       <main className="app-main">
         {activeTab === 'input' && <InputScreen onCommitted={() => setTab('board')} />}
-        {activeTab === 'board' && <ScoreBoard />}
+        {activeTab === 'board' && <ScoreBoard onNextHand={() => setTab('input')} />}
         {activeTab === 'history' && <History />}
       </main>
       <nav className="tabbar">

@@ -13,8 +13,10 @@ import { PLAYER_IDS, dealerOf, seatWindOf } from '../core/types';
 import { scoreHand } from '../scoring/adapter';
 import { settleHand } from '../settlement/engine';
 import { roundLabel, seatLabel } from '../table/table';
-import { HandForm, emptyWinForm, type WinForm } from './HandForm';
+import { HandForm } from './HandForm';
+import { emptyWinForm, formMissing, normalizeWinForm, type WinForm } from './winForm';
 import { TileChip, TilePicker } from './TilePicker';
+import { renderResultImage, shareCanvas, type ImageLine } from './resultImage';
 
 interface Preview {
   event: HandEvent;
@@ -106,7 +108,7 @@ export function InputScreen(props: { onCommitted: () => void }) {
       } else {
         event = {
           type: 'draw',
-          tenpaiSeats: tenpai.map(seatOf),
+          tenpaiSeats: effectiveTenpai.map(seatOf),
           nagashiSeats: nagashi.map(seatOf),
           riichiDeclaredBy: riichiPlayers.map(seatOf),
         };
@@ -133,19 +135,64 @@ export function InputScreen(props: { onCommitted: () => void }) {
   const anyRiichiWinner = winForms.some((f) => f.riichi);
   const showUra = rules.scoring.uraDora && anyRiichiWinner;
 
-  const PlayerChecks = (p: { label: string; list: PlayerId[]; setList: (v: PlayerId[]) => void; exclude?: PlayerId[] }) => (
+  // 試算前的必填缺漏（缺件時禁用試算鈕並提示，取代事後 throw）
+  const missing: string[] =
+    mode === 'win'
+      ? [
+          ...(!isTsumo && ronFrom === null ? ['請選擇放槍者'] : []),
+          ...winForms.flatMap((f) => formMissing(f, playerNames[f.player])),
+        ]
+      : [];
+
+  // 立直宣告者必為聽牌：流局時聽牌勾選與立直連動
+  const effectiveTenpai = [...new Set([...tenpai, ...riichiPlayers])];
+
+  const shareResult = () => {
+    if (!preview) return;
+    const lines: ImageLine[] = [
+      { left: 'RiichiScorer', right: roundLabel(table), kind: 'title' },
+      ...preview.results.flatMap(({ form, score }): ImageLine[] => [
+        {
+          left: `${playerNames[form.player]}（${seatLabel(form.player, table)}家）${isTsumo ? '自摸' : '榮和'}`,
+          right: score.isYakuman ? score.limitName : `${score.han} 番 ${score.fu} 符${score.limitName ? `・${score.limitName}` : ''}`,
+          kind: 'section',
+        },
+        ...score.yaku.map((y): ImageLine => ({ left: y.name, right: score.isYakuman ? '役滿' : `${y.han} 番` })),
+      ]),
+      { left: '各家加減', kind: 'section' },
+      ...PLAYER_IDS.map((p): ImageLine => ({
+        left: `${playerNames[p]}（${seatLabel(p, table)}家）`,
+        right: `${preview.deltas[p] > 0 ? '+' : ''}${preview.deltas[p]}　→ ${table.scores[p] + preview.deltas[p]}`,
+        kind: preview.deltas[p] > 0 ? 'pos' : preview.deltas[p] < 0 ? 'neg' : 'normal',
+      })),
+      { left: preview.summary, kind: 'total' },
+    ];
+    void shareCanvas(renderResultImage(lines), `riichiscorer-${Date.now()}.png`);
+  };
+
+  const PlayerChecks = (p: {
+    label: string;
+    list: PlayerId[];
+    setList: (v: PlayerId[]) => void;
+    exclude?: PlayerId[];
+    forced?: PlayerId[]; // 恆為勾選且不可取消（例如立直者必聽牌）
+  }) => (
     <div className="row" style={{ marginBottom: 4 }}>
       <span className="muted small" style={{ minWidth: 110 }}>{p.label}</span>
-      {PLAYER_IDS.filter((x) => !(p.exclude ?? []).includes(x)).map((x) => (
-        <button
-          key={x}
-          type="button"
-          className={`chip${p.list.includes(x) ? ' on' : ''}`}
-          onClick={() => togglePlayerIn(p.list, p.setList, x)}
-        >
-          {playerNames[x]}
-        </button>
-      ))}
+      {PLAYER_IDS.filter((x) => !(p.exclude ?? []).includes(x)).map((x) => {
+        const forced = (p.forced ?? []).includes(x);
+        return (
+          <button
+            key={x}
+            type="button"
+            className={`chip${forced || p.list.includes(x) ? ' on' : ''}`}
+            disabled={forced}
+            onClick={() => togglePlayerIn(p.list, p.setList, x)}
+          >
+            {playerNames[x]}
+          </button>
+        );
+      })}
     </div>
   );
 
@@ -173,13 +220,24 @@ export function InputScreen(props: { onCommitted: () => void }) {
               className={isTsumo ? 'on' : ''}
               onClick={() => {
                 setIsTsumo(true);
-                setWinForms(winForms.slice(0, 1));
+                // 切換後重新正規化（清除搶槓等榮和限定旗標）
+                setWinForms(
+                  winForms.slice(0, 1).map((f) => normalizeWinForm(f, { isTsumo: true, ippatsuAllowed: rules.scoring.ippatsu })),
+                );
                 setPreview(null);
               }}
             >
               自摸
             </button>
-            <button type="button" className={!isTsumo ? 'on' : ''} onClick={() => { setIsTsumo(false); setPreview(null); }}>
+            <button
+              type="button"
+              className={!isTsumo ? 'on' : ''}
+              onClick={() => {
+                setIsTsumo(false);
+                setWinForms(winForms.map((f) => normalizeWinForm(f, { isTsumo: false, ippatsuAllowed: rules.scoring.ippatsu })));
+                setPreview(null);
+              }}
+            >
               榮和
             </button>
           </div>
@@ -265,7 +323,12 @@ export function InputScreen(props: { onCommitted: () => void }) {
           </div>
 
           <div className="card">
-            <PlayerChecks label="本局立直宣告" list={riichiPlayers} setList={setRiichiPlayers} />
+            <PlayerChecks
+              label="本局立直宣告"
+              list={riichiPlayers}
+              setList={setRiichiPlayers}
+              exclude={winForms.map((f) => f.player)}
+            />
             <div className="muted small">胡牌者本人的立直已由上方表單帶入，這裡勾其他有立直的家即可。</div>
           </div>
         </>
@@ -273,17 +336,31 @@ export function InputScreen(props: { onCommitted: () => void }) {
 
       {mode === 'draw' && (
         <div className="card">
-          <PlayerChecks label="聽牌" list={tenpai} setList={setTenpai} />
+          <PlayerChecks label="聽牌" list={tenpai} setList={setTenpai} forced={riichiPlayers} />
           {rules.settlement.nagashiMangan && (
             <PlayerChecks label="流局滿貫" list={nagashi} setList={setNagashi} />
           )}
           <PlayerChecks label="本局立直宣告" list={riichiPlayers} setList={setRiichiPlayers} />
+          {riichiPlayers.length > 0 && <div className="muted small">立直者必為聽牌，已自動計入。</div>}
         </div>
       )}
 
-      <button type="button" className="primary" style={{ width: '100%', padding: 13 }} onClick={buildPreview}>
+      <button
+        type="button"
+        className="primary"
+        style={{ width: '100%', padding: 13 }}
+        disabled={missing.length > 0}
+        onClick={buildPreview}
+      >
         試算
       </button>
+      {missing.length > 0 && (
+        <div className="muted small" style={{ marginTop: 6 }}>
+          {missing.map((m, i) => (
+            <div key={i}>・{m}</div>
+          ))}
+        </div>
+      )}
       {error && <div className="error-box">{error}</div>}
 
       {preview && (
@@ -322,6 +399,9 @@ export function InputScreen(props: { onCommitted: () => void }) {
           <div className="row" style={{ marginTop: 10 }}>
             <button type="button" className="primary" style={{ flex: 1 }} onClick={commit}>
               確認記分
+            </button>
+            <button type="button" onClick={shareResult}>
+              分享結算圖
             </button>
             <button type="button" onClick={() => setPreview(null)}>
               取消
